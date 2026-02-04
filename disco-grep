@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+
+import subprocess
+import sys
+import random
+import shutil
+import time
+from collections import deque
+import threading
+import os
+
+# =========================================================
+# ANSI helpers
+# =========================================================
+
+RESET = "\033[0m"
+
+
+def color(n):
+    return f"\033[38;5;{n}m"
+
+
+def rand_color():
+    return color(random.randint(16, 231))
+
+
+def move(r, c):
+    return f"\033[{r};{c}H"
+
+
+CLEAR = "\033[2J"
+HIDE = "\033[?25l"
+SHOW = "\033[?25h"
+
+
+# =========================================================
+# Run real grep
+# =========================================================
+
+if len(sys.argv) == 1:
+    print("usage: disco-grep <grep args>", flush=True)
+    sys.exit(1)
+
+proc = subprocess.Popen(
+    ["grep", *sys.argv[1:]], stdout=subprocess.PIPE, text=True, bufsize=1
+)
+
+lines = [l.strip() for l in proc.stdout]  # type: ignore
+proc.wait()
+
+if not lines:
+    sys.exit(0)
+
+TOTAL_MATCHES = len(lines)
+
+# =========================================================
+# Terminal info
+# =========================================================
+
+cols, rows = shutil.get_terminal_size()
+usable_rows = rows - 1
+
+print(HIDE + CLEAR, flush=True)
+
+count = 0
+
+# =========================================================
+# Fade buffer + sparkle + gradient helpers
+# =========================================================
+
+fade_buffer = []
+
+
+def gradient_color(i):
+    # purple → cyan → green rave gradient
+    palette = [129, 135, 141, 147, 153, 159, 46]
+    return color(palette[i % len(palette)])
+
+
+def sparkle():
+    if random.random() < 0.04:
+        r = random.randint(1, usable_rows)
+        c = random.randint(1, cols)
+        ch = random.choice("*+·.")
+        print(move(r, c) + color(226) + ch + RESET, end="", flush=True)
+
+
+def draw_fade():
+    global fade_buffer
+    new = []
+    for life, r, c, txt in fade_buffer:
+        life -= 1
+        if life > 0:
+            shade = 240 + life  # gray fade
+            print(move(r, c) + color(shade) + txt + RESET, end="", flush=True)
+            new.append((life, r, c, txt))
+    fade_buffer = new
+
+
+# =========================================================
+# Audio thread (terminal bell disco)
+# =========================================================
+
+audio_proc = None
+
+
+def find_player():
+    for p in ["afplay", "paplay", "aplay", "mpg123", "ffplay"]:
+        if shutil.which(p):
+            return p
+    return None
+
+
+def disco_audio():
+    global audio_proc
+
+    # https://freetouse.com/music/search/See-Me-Through-by-Burgundy
+    audio = os.path.join(os.path.dirname(__file__), "Burgundy.mp3")
+
+    player = find_player()
+    if not player:
+        return
+
+    while True:
+        if player == "ffplay":
+            cmd = [player, "-nodisp", "-loglevel", "quiet", "-autoexit", audio]
+        elif player == "mpg123":
+            cmd = [player, "-q", audio]
+        else:
+            cmd = [player, audio]
+
+        audio_proc = subprocess.Popen(cmd)
+        audio_proc.wait()  # loop when song ends
+
+
+def stop_audio():
+    global audio_proc
+    if audio_proc and audio_proc.poll() is None:
+        audio_proc.terminate()
+
+
+threading.Thread(target=disco_audio, daemon=True).start()
+
+# =========================================================
+# Counter
+# =========================================================
+
+
+def counter_worker():
+    global count
+    while count < TOTAL_MATCHES:
+        time.sleep(
+            int(os.environ.get("DISCO_GREP_TIME_S", TOTAL_MATCHES / 10)) / TOTAL_MATCHES
+        )  # speed of ticking
+        count += 1
+
+
+threading.Thread(target=counter_worker, daemon=True).start()
+
+
+def counter():
+    shown = min(count, TOTAL_MATCHES)
+    s = f"{shown}/{TOTAL_MATCHES} matches"
+    print(
+        move(rows, max(1, cols // 2 - len(s) // 2)) + color(226) + s + RESET,
+        end="",
+        flush=True,
+    )
+
+
+# ---------------------------------------------------------
+# Mode 1 — scroll down
+# ---------------------------------------------------------
+
+
+def mode_scroll():
+    r = 1
+
+    for line in lines:
+        if r > usable_rows:
+            print(CLEAR, flush=True)
+            r = 1
+
+        indent = random.randint(0, max(0, cols - len(line)))
+        print(move(r, indent) + rand_color() + line + RESET, end="")
+
+        counter()
+        r += 1
+        time.sleep(0.03)
+
+
+# ---------------------------------------------------------
+# Mode 2 — matrix waterfall
+# ---------------------------------------------------------
+
+
+def mode_matrix(duration=5):
+    drops = [random.randint(-rows, 0) for _ in range(cols)]
+
+    start = time.time()
+
+    while time.time() - start < duration:
+        print(CLEAR, end="", flush=True)
+        draw_fade()
+        sparkle()
+
+        for x in range(cols):
+            drops[x] += 1
+
+            if drops[x] > rows:
+                drops[x] = random.randint(-20, 0)
+
+            y = drops[x]
+
+            if 1 <= y < rows:
+                line = random.choice(lines)
+                ch = random.choice(line)
+                print(move(y, x + 1) + color(46) + ch + RESET, end="", flush=True)
+                fade_buffer.append((4, y, x + 1, ch))
+
+        counter()
+        time.sleep(0.03)
+
+
+# ---------------------------------------------------------
+# Mode 3 — multi columns
+# ---------------------------------------------------------
+
+
+def mode_columns():
+    global count
+
+    col_count = max(2, cols // 40)
+    width = cols // col_count
+
+    queues = [deque() for _ in range(col_count)]
+
+    for line in lines:
+        idx = random.randrange(col_count)
+        queues[idx].append(line)
+
+    for _ in range(20):
+        print(CLEAR, flush=True)
+
+        for i, q in enumerate(queues):
+            for j, txt in enumerate(list(q)[:usable_rows]):
+                x = i * width
+                print(
+                    move(j + 1, x + 1) + rand_color() + txt[: width - 1] + RESET,
+                    end="",
+                    flush=True,
+                )
+
+        counter()
+        time.sleep(0.06)
+
+
+# ---------------------------------------------------------
+# Mode 4 — bouncing balls chaos
+# ---------------------------------------------------------
+
+
+def mode_balls(duration=6):
+    balls = []
+
+    for _ in range(10):
+        balls.append(
+            {
+                "x": random.randint(1, cols),
+                "y": random.randint(1, usable_rows),
+                "dx": random.choice([-1, 1]),
+                "dy": random.choice([-1, 1]),
+                "txt": random.choice(lines)[:10],
+            }
+        )
+
+    start = time.time()
+
+    while time.time() - start < duration:
+        print(CLEAR, flush=True)
+        draw_fade()
+        sparkle()
+
+        for b in balls:
+            col = gradient_color(b["x"])
+            print(
+                move(b["y"], b["x"]) + col + b["txt"] + RESET,
+                end="",
+                flush=True,
+            )
+            fade_buffer.append((5, b["y"], b["x"], b["txt"]))
+
+            b["x"] += b["dx"]
+            b["y"] += b["dy"]
+
+            if b["x"] <= 1 or b["x"] >= cols - 10:
+                b["dx"] *= -1
+            if b["y"] <= 1 or b["y"] >= usable_rows:
+                b["dy"] *= -1
+
+        counter()
+        time.sleep(0.02)
+
+
+# =========================================================
+# Main loop (cycle modes forever)
+# =========================================================
+
+modes = [
+    mode_scroll,
+    mode_matrix,
+    mode_columns,
+    mode_balls,
+]
+
+try:
+    while count < TOTAL_MATCHES:
+        random.choice(modes)()
+except KeyboardInterrupt:
+    pass
+finally:
+    stop_audio()
+    print(SHOW + RESET, flush=True)
