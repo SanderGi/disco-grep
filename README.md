@@ -19,6 +19,8 @@ Think:
 - 🔢 live ticking match counter
 - 🎵 optional background music with fade-out on exit
 
+![demo gif](demo.gif)
+
 ## Install
 
 Requires:
